@@ -1,0 +1,8 @@
+{
+  "name": "Copy of Symptom AI Analyzer",
+  "description": "An AI-powered application that takes patient symptoms and photos to provide potential cures and medication suggestions. This tool is for informational purposes only and does not replace professional medical advice.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
