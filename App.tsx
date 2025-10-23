@@ -1,10 +1,9 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { analyzeSymptoms } from './services/geminiService';
 import { Header } from './components/Header';
 import { Disclaimer } from './components/Disclaimer';
 import { ImagePreview } from './components/ImagePreview';
 import { Loader } from './components/Loader';
-import { ResultDisplay } from './components/ResultDisplay';
 import { FileUploader } from './components/FileUploader';
 import { CameraCapture } from './components/CameraCapture';
 import { SpeechRecognitionButton } from './components/SpeechRecognitionButton';
@@ -18,139 +17,181 @@ const CameraIcon: React.FC = () => (
 );
 
 
+type ChatRole = 'user' | 'assistant';
+
+interface ChatMessage {
+  role: ChatRole;
+  text: string;
+  images?: ImageFile[];
+}
+
 const App: React.FC = () => {
-  const [symptoms, setSymptoms] = useState<string>('');
-  const [images, setImages] = useState<ImageFile[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [result, setResult] = useState<string>('');
-  const [error, setError] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [
+    {
+      role: 'assistant',
+      text: '**Disclaimer:** I am an AI assistant and not a medical professional. This chat is for educational purposes only. Please consult a qualified healthcare provider for medical advice.\n\nDescribe your symptoms. You may also attach photos via camera or upload, or use the mic to speak.',
+    },
+  ]);
+
+  const [inputText, setInputText] = useState<string>('');
+  const [pendingImages, setPendingImages] = useState<ImageFile[]>([]);
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
+  const [isSending, setIsSending] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const chatContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const canSend = useMemo(() => inputText.trim().length > 0 || pendingImages.length > 0, [inputText, pendingImages]);
+
+  useEffect(() => {
+    if (!chatContainerRef.current) return;
+    chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
+  }, [messages, isSending]);
 
   const handleImageChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    if (event.target.files) {
-      const filesArray = Array.from(event.target.files);
-      // FIX: Explicitly type `file` as `File` to resolve type inference issues.
-      const imageFiles: ImageFile[] = filesArray.map((file: File) => ({
-        file: file,
-        preview: URL.createObjectURL(file),
-      }));
-      setImages(prevImages => [...prevImages, ...imageFiles]);
-    }
+    if (!event.target.files) return;
+    const filesArray = Array.from(event.target.files);
+    const imageFiles: ImageFile[] = filesArray.map((file: File) => ({
+      file,
+      preview: URL.createObjectURL(file),
+    }));
+    setPendingImages(prev => [...prev, ...imageFiles]);
   };
 
-  const removeImage = (index: number) => {
-    // FIX: Use functional update for `setImages` to prevent issues with stale state.
-    setImages(prevImages => prevImages.filter((_, i) => i !== index));
+  const removePendingImage = (index: number) => {
+    setPendingImages(prevImages => prevImages.filter((_, i) => i !== index));
   };
 
   const handleCapture = (file: File) => {
-    const imageFile: ImageFile = {
-      file: file,
-      preview: URL.createObjectURL(file),
-    };
-    setImages(prevImages => [...prevImages, imageFile]);
+    const imageFile: ImageFile = { file, preview: URL.createObjectURL(file) };
+    setPendingImages(prev => [...prev, imageFile]);
     setIsCameraOpen(false);
   };
 
   const handleVoiceInput = (transcript: string) => {
-    setSymptoms(prevSymptoms => (prevSymptoms ? `${prevSymptoms} ${transcript}` : transcript).trim());
+    setInputText(prev => (prev ? `${prev} ${transcript}` : transcript).trim());
   };
 
+  const handleSend = useCallback(async () => {
+    if (!canSend || isSending) return;
 
-  const handleSubmit = useCallback(async () => {
-    if (!symptoms.trim()) {
-      setError('Please describe your symptoms.');
-      return;
-    }
-
-    setIsLoading(true);
+    setIsSending(true);
     setError(null);
-    setResult('');
+
+    const userMessage: ChatMessage = {
+      role: 'user',
+      text: inputText.trim(),
+      images: pendingImages,
+    };
+
+    // Optimistically append user message
+    setMessages(prev => [...prev, userMessage]);
 
     try {
-      const response = await analyzeSymptoms(symptoms, images.map(img => img.file));
-      setResult(response);
+      const aiText = await analyzeSymptoms(userMessage.text, (userMessage.images ?? []).map(img => img.file));
+      const assistantMessage: ChatMessage = { role: 'assistant', text: aiText };
+      setMessages(prev => [...prev, assistantMessage]);
+      setInputText('');
+      setPendingImages([]);
     } catch (err: any) {
-      setError(err.message || 'An unexpected error occurred. Please try again.');
+      setError(err?.message || 'An unexpected error occurred. Please try again.');
     } finally {
-      setIsLoading(false);
+      setIsSending(false);
     }
-  }, [symptoms, images]);
+  }, [canSend, inputText, pendingImages, isSending]);
 
   return (
     <div className="min-h-screen bg-slate-900 text-gray-200 font-sans flex flex-col items-center p-4 sm:p-6 lg:p-8">
       {isCameraOpen && (
-        <CameraCapture 
-          onCapture={handleCapture} 
-          onClose={() => setIsCameraOpen(false)} 
-        />
+        <CameraCapture onCapture={handleCapture} onClose={() => setIsCameraOpen(false)} />
       )}
+
       <div className="w-full max-w-4xl mx-auto">
         <Header />
         <main className="mt-8">
-          {!result && !isLoading && (
-            <div className="bg-slate-800/50 backdrop-blur-sm p-6 sm:p-8 rounded-2xl shadow-2xl border border-slate-700">
-              <h2 className="text-2xl font-bold text-cyan-400 mb-4">Symptom Checker</h2>
-              <p className="text-gray-400 mb-6">
-                Describe your symptoms in detail and upload or capture any relevant photos. Our AI will provide an analysis.
-              </p>
-
-              <div className="space-y-6">
-                <div className="relative w-full">
-                  <textarea
-                    value={symptoms}
-                    onChange={(e) => setSymptoms(e.target.value)}
-                    placeholder="For example: I have a sore throat, a persistent cough, and a skin rash on my arm... or click the mic to speak."
-                    className="w-full h-40 p-4 pr-14 bg-slate-900 border border-slate-700 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 transition-colors placeholder-gray-500 resize-none"
-                  />
-                  <SpeechRecognitionButton onTranscript={handleVoiceInput} />
+          <div className="bg-slate-800/50 backdrop-blur-sm rounded-2xl shadow-2xl border border-slate-700 flex flex-col h-[70vh]">
+            {/* Messages List */}
+            <div ref={chatContainerRef} className="flex-1 overflow-y-auto p-4 space-y-4">
+              {messages.map((msg, idx) => (
+                <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div className={`${msg.role === 'user' ? 'bg-cyan-600 text-white' : 'bg-slate-900 text-gray-200'} max-w-[85%] rounded-2xl px-4 py-3 border ${msg.role === 'user' ? 'border-cyan-500' : 'border-slate-700'}`}>
+                    {/* Text */}
+                    <div className="whitespace-pre-wrap break-words">
+                      {msg.text}
+                    </div>
+                    {/* Images */}
+                    {msg.images && msg.images.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-2">
+                        {msg.images.map((image, imageIdx) => (
+                          <img key={imageIdx} src={image.preview} alt="Attached" className="w-full h-24 object-cover rounded-lg border border-slate-700" />
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                
-                <div className="grid sm:grid-cols-2 gap-4">
-                  <FileUploader onFileChange={handleImageChange} />
-                  <button 
-                    onClick={() => setIsCameraOpen(true)}
-                    className="w-full flex items-center justify-center px-4 py-4 bg-slate-800 text-gray-300 rounded-lg border-2 border-dashed border-slate-600 cursor-pointer hover:bg-slate-700 hover:border-cyan-500 transition-colors"
-                  >
-                    <CameraIcon />
-                    <span>Use Camera</span>
-                  </button>
+              ))}
+              {isSending && (
+                <div className="flex justify-start">
+                  <div className="bg-slate-900 text-gray-200 max-w-[85%] rounded-2xl px-4 py-3 border border-slate-700">
+                    <span className="opacity-70">Analyzing...</span>
+                  </div>
                 </div>
-                <p className="text-xs text-gray-500 mt-2 text-center">You can upload or take multiple photos.</p>
+              )}
+            </div>
 
-                {images.length > 0 && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-                    {images.map((image, index) => (
-                      <ImagePreview key={index} src={image.preview} onRemove={() => removeImage(index)} />
+            {/* Composer */}
+            <div className="border-t border-slate-700 p-3">
+              <div className="relative">
+                <textarea
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  placeholder="Describe your symptoms… or use the mic."
+                  rows={3}
+                  className="w-full p-4 pr-14 bg-slate-900 border border-slate-700 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 transition-colors placeholder-gray-500 resize-none"
+                />
+                <SpeechRecognitionButton onTranscript={handleVoiceInput} />
+              </div>
+
+              {/* Attachment controls */}
+              <div className="mt-3 grid sm:grid-cols-2 gap-3">
+                <FileUploader onFileChange={handleImageChange} />
+                <button
+                  onClick={() => setIsCameraOpen(true)}
+                  className="w-full flex items-center justify-center px-4 py-3 bg-slate-800 text-gray-300 rounded-lg border-2 border-dashed border-slate-600 hover:bg-slate-700 hover:border-cyan-500 transition-colors"
+                >
+                  <CameraIcon />
+                  <span>Use Camera</span>
+                </button>
+              </div>
+
+              {pendingImages.length > 0 && (
+                <div className="mt-3">
+                  <p className="text-xs text-gray-500 mb-2">Attachments</p>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                    {pendingImages.map((image, index) => (
+                      <ImagePreview key={index} src={image.preview} onRemove={() => removePendingImage(index)} />
                     ))}
                   </div>
-                )}
+                </div>
+              )}
+
+              {error && <p className="text-red-400 mt-3 text-sm">{error}</p>}
+
+              <div className="mt-3 flex justify-end">
+                <button
+                  onClick={handleSend}
+                  disabled={!canSend || isSending}
+                  className="px-5 py-2 bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:cursor-not-allowed text-white font-semibold rounded-lg shadow-lg transition-all"
+                >
+                  {isSending ? 'Sending…' : 'Send'}
+                </button>
               </div>
-              
-              {error && <p className="text-red-400 mt-4 text-center">{error}</p>}
-
-              <button
-                onClick={handleSubmit}
-                disabled={isLoading || !symptoms.trim()}
-                className="w-full mt-8 py-3 px-6 bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:cursor-not-allowed text-white font-bold rounded-lg shadow-lg transition-all transform hover:scale-105 disabled:scale-100"
-              >
-                {isLoading ? 'Analyzing...' : 'Analyze Symptoms'}
-              </button>
             </div>
-          )}
+          </div>
 
-          {isLoading && <Loader />}
-          
-          {result && !isLoading && (
-            <ResultDisplay result={result} onReset={() => {
-              setResult('');
-              setSymptoms('');
-              setImages([]);
-              setError(null);
-            }} />
-          )}
-
-          <Disclaimer />
+          <div className="mt-6">
+            <Disclaimer />
+          </div>
         </main>
       </div>
     </div>
